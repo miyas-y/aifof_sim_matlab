@@ -5,7 +5,7 @@
 %  Implements:
 %   - nrCarrierConfig / nrPDSCHConfig construction
 %   - Random payload bit generation
-%   - Gray-coded QAM modulation (QPSK / 16QAM / 64QAM)
+%   - Gray-coded QAM modulation (QPSK / 16QAM / 64QAM / 256QAM)
 %   - DMRS generation and resource grid mapping
 %   - OFDM modulation (nrOFDMModulate)
 %
@@ -33,7 +33,7 @@
 % =========================================================================
 function sig_nr_tx = generate_pdsch_waveform(prm, chCfg)
 
-%% ── Carrier configuration ────────────────────────────────────────────────
+%% -- Carrier configuration -----------------------------------------------
 carrier = nrCarrierConfig;
 carrier.NCellID           = chCfg.nCellID;
 carrier.SubcarrierSpacing = chCfg.carrier.SCS_kHz;
@@ -42,7 +42,7 @@ carrier.NStartGrid        = chCfg.carrier.NStartGrid;
 carrier.NSlot             = chCfg.slotNumber;
 carrier.NFrame            = chCfg.frameNumber;
 
-%% ── PDSCH configuration ──────────────────────────────────────────────────
+%% -- PDSCH configuration -------------------------------------------------
 pdsch = nrPDSCHConfig;
 pdsch.Modulation       = char(chCfg.pdsch.modulation);
 pdsch.NumLayers        = chCfg.pdsch.numLayers;
@@ -55,31 +55,31 @@ pdsch.DMRS.DMRSAdditionalPosition = prm.waveform.dmrsAdditionalPos;
 pdsch.DMRS.DMRSTypeAPosition      = prm.waveform.dmrsTypeAPosition;
 pdsch.DMRS.DMRSPortSet            = prm.waveform.dmrsPorts;
 
-%% ── Sample rate ──────────────────────────────────────────────────────────
+%% -- Sample rate ---------------------------------------------------------
 ofdmInfo = nrOFDMInfo(carrier);
 fs = ofdmInfo.SampleRate;
 
-%% ── Resource grid construction ───────────────────────────────────────────
+%% -- Resource grid construction ------------------------------------------
 grid = nrResourceGrid(carrier, pdsch.NumLayers);
 
 dataInd = nrPDSCHIndices(carrier, pdsch);
 dmrsInd = nrPDSCHDMRSIndices(carrier, pdsch);
 dmrsSym = nrPDSCHDMRS(carrier, pdsch);
 
-%% ── Random payload bits → QAM symbols ───────────────────────────────────
+%% -- Random payload bits -> QAM symbols ----------------------------------
 M        = qam_modorder(chCfg.pdsch.modulation);
 nBits    = numel(dataInd) * log2(M);
 dataBits = randi([0 1], nBits, 1);
 dataSym  = qam_modulate(dataBits, chCfg.pdsch.modulation);
 
-%% ── Map to resource grid ─────────────────────────────────────────────────
+%% -- Map to resource grid ------------------------------------------------
 grid(dataInd) = dataSym;
 grid(dmrsInd) = dmrsSym;
 
-%% ── OFDM modulation ──────────────────────────────────────────────────────
+%% -- OFDM modulation -----------------------------------------------------
 [waveform, info] = nrOFDMModulate(carrier, grid);
 
-%% ── Output struct ────────────────────────────────────────────────────────
+%% -- Output struct -------------------------------------------------------
 sig_nr_tx = struct();
 sig_nr_tx.channelType   = "PDSCH";
 sig_nr_tx.linkDirection = "DL";
