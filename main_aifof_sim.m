@@ -260,6 +260,8 @@ if isfield(signals, 'debugObs')
     ylabel('RMS');
     title('Per-stage signal RMS');
 end
+
+plot_resource_grid(signals.nr_tx);
 end
 
 
