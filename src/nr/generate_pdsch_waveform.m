@@ -66,11 +66,29 @@ dataInd = nrPDSCHIndices(carrier, pdsch);
 dmrsInd = nrPDSCHDMRSIndices(carrier, pdsch);
 dmrsSym = nrPDSCHDMRS(carrier, pdsch);
 
-%% -- Random payload bits -> QAM symbols ----------------------------------
-M        = qam_modorder(chCfg.pdsch.modulation);
-nBits    = numel(dataInd) * log2(M);
-dataBits = randi([0 1], nBits, 1);
-dataSym  = qam_modulate(dataBits, chCfg.pdsch.modulation);
+%% -- Payload bits -> QAM symbols (LDPC or uncoded) -----------------------
+M = qam_modorder(chCfg.pdsch.modulation);
+
+if isfield(prm, 'coding') && isfield(prm.coding, 'enableLDPC') && prm.coding.enableLDPC
+    % --- LDPC path: transport block -> encode -> modulate ----------------
+    tcr = prm.coding.targetCodeRate;
+    [codedBits, trBits, tbs] = encode_pdsch_ldpc(carrier, pdsch, tcr);
+    % nrPDSCH: NR scrambling (TS 38.211 Sec.7.3.1.1) + QAM modulation
+    % Must use nrPDSCH here (not qam_modulate) so that nrPDSCHDecode
+    % can correctly descramble on the receiver side.
+    dataSym  = nrPDSCH(carrier, pdsch, codedBits);
+    dataBits = trBits;          % store TB bits for BER comparison at RX
+    % Also store coded bits and TBS for the receiver
+    codedBitsForTx = codedBits;
+    tbsForTx       = tbs;
+else
+    % --- Uncoded path (legacy): random bits -> modulate ------------------
+    nBits    = numel(dataInd) * log2(M);
+    dataBits = randi([0 1], nBits, 1);
+    dataSym  = qam_modulate(dataBits, chCfg.pdsch.modulation);
+    codedBitsForTx = dataBits;
+    tbsForTx       = numel(dataBits);
+end
 
 %% -- Map to resource grid ------------------------------------------------
 grid(dataInd) = dataSym;
@@ -92,7 +110,11 @@ sig_nr_tx.dataIndices   = dataInd;
 sig_nr_tx.dmrsIndices   = dmrsInd;
 sig_nr_tx.dmrsSymbols   = dmrsSym;
 sig_nr_tx.dataSymbols   = dataSym;
-sig_nr_tx.dataBits      = dataBits;
+sig_nr_tx.dataBits      = dataBits;         % TB bits (info bits) for BER comparison
+sig_nr_tx.codedBits     = codedBitsForTx;   % post-LDPC coded bits (= dataBits if uncoded)
+sig_nr_tx.tbs           = tbsForTx;         % transport block size [bits]
 sig_nr_tx.modulation    = string(chCfg.pdsch.modulation);
 sig_nr_tx.info          = info;
+sig_nr_tx.enableLDPC    = isfield(prm, 'coding') && isfield(prm.coding, 'enableLDPC') ...
+                          && prm.coding.enableLDPC;
 end

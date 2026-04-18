@@ -47,18 +47,40 @@ hData    = hEst(sig_nr_tx.dataIndices);
 noiseVar = max(nEst, 1e-10);
 eqSym    = rxData .* conj(hData) ./ (abs(hData).^2 + noiseVar);
 
-%% ── 5. QPSK hard-decision ────────────────────────────────────────────────
-rxBitsI = double(real(eqSym) < 0);
-rxBitsQ = double(imag(eqSym) < 0);
-rxBits  = reshape([rxBitsI.'; rxBitsQ.'], [], 1);
+%% ── 5. Decode: Polar soft-decision or legacy hard-decision ───────────────
+usePolar = isfield(sig_nr_tx, 'enablePolar') && sig_nr_tx.enablePolar;
 
-%% ── 6. BER and EVM ───────────────────────────────────────────────────────
-txBits = sig_nr_tx.dataBits(:);
-n      = min(length(rxBits), length(txBits));
-rxBits = rxBits(1:n);
-txBits = txBits(1:n);
+if usePolar
+    % Soft-decision Polar decode:
+    %   1. nrSymbolDemodulate : QPSK symbols -> per-bit LLRs
+    %   2. nrRateRecoverPolar : E LLRs -> N LLRs
+    %   3. nrPolarDecode      : SCL (list=8) -> K bits with CRC
+    %   4. RNTI unmask + nrCRCDecode : check CRC24C, recover DCI bits
+    L   = prm.coding.polarListSize;
+    nID = sig_nr_tx.scramblingNID;   % n_id for PDCCH descrambling
+    [rxBits, blkCRC, ~] = decode_pdcch_polar( ...
+        eqSym, noiseVar, ...
+        sig_nr_tx.polarK, sig_nr_tx.polarN, sig_nr_tx.K_dci, ...
+        sig_nr_tx.rnti, nID, L);
+    txBits    = sig_nr_tx.dataBits(:);   % original DCI bits
+    n         = min(length(rxBits), length(txBits));
+    rxBits    = rxBits(1:n);
+    txBits    = txBits(1:n);
+    bitErrors = sum(rxBits ~= txBits);
+else
+    % Legacy hard-decision QPSK
+    rxBitsI = double(real(eqSym) < 0);
+    rxBitsQ = double(imag(eqSym) < 0);
+    rxBits  = reshape([rxBitsI.'; rxBitsQ.'], [], 1);
+    txBits  = sig_nr_tx.dataBits(:);
+    n       = min(length(rxBits), length(txBits));
+    rxBits  = rxBits(1:n);
+    txBits  = txBits(1:n);
+    bitErrors = sum(rxBits ~= txBits);
+    blkCRC  = double(bitErrors > 0);
+end
 
-bitErrors = sum(rxBits ~= txBits);
+%% ── 6. EVM ───────────────────────────────────────────────────────────────
 
 ref = sig_nr_tx.dataSymbols(:);
 rxv = eqSym(:);
@@ -74,7 +96,7 @@ rxResult.refSymbols       = sig_nr_tx.dataSymbols;
 rxResult.rxBits           = rxBits;
 rxResult.txBits           = txBits;
 rxResult.bitErrors        = bitErrors;
-rxResult.blockError       = double(bitErrors > 0);
+rxResult.blockError       = blkCRC;           % Polar: CRC result; uncoded: bit-error based
 rxResult.evmRmsPct        = evmRmsPct;
-rxResult.decodeSuccess    = (bitErrors == 0);
+rxResult.decodeSuccess    = (blkCRC == 0);
 end
