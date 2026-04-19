@@ -193,6 +193,19 @@ prm.nrRx.enableChannelEst   = true;
 prm.nrRx.equalizer          = "MMSE";  % "MMSE" | "ZF"
 prm.nrRx.maxLDPCIterations  = 6;
 
+%% -- Channel coding (LDPC) -----------------------------------------------
+% enableLDPC = true  : LDPC encode at TX, soft-decision decode at RX
+%              false : no channel coding (legacy hard-decision, backward-compat)
+prm.coding.enableLDPC           = true;
+prm.coding.targetCodeRate       = prm.waveform.targetCodeRate;  % e.g. 490/1024
+prm.coding.ldpcAlgorithm        = "Normalized min-sum";  % BP | Normalized min-sum | Offset min-sum
+prm.coding.scalingFactor        = 0.75;  % scaling factor for Normalized min-sum
+%
+% PDCCH uses Polar coding (3GPP TS 38.212 Sec. 5.3 / 7.3.2)
+% LDPC is NOT applied to PDCCH -- Polar codes are used for short DCI payloads
+prm.coding.enablePolar          = true;   % Polar encode/decode for PDCCH
+prm.coding.polarListSize        = 8;      % SCL list size (3GPP NR: typically 8)
+
 %% -- Global impairment flags ---------------------------------------------
 prm.flags.enableIdealOnly            = false;
 prm.flags.enableOpticalImpairments   = true;

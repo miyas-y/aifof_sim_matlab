@@ -1,4 +1,4 @@
-function [kpi, rxResult, signals, prm] = main_aifof_sim(varargin)
+function [metrics, rxResult, signals, prm] = main_aifof_sim(varargin)
 % =========================================================================
 %  main_aifof_sim.m
 %  IM/DD Analog Radio Over Fiber (A-RoF) + Wireless NR End-to-End Simulation
@@ -7,7 +7,7 @@ function [kpi, rxResult, signals, prm] = main_aifof_sim(varargin)
 %    main_aifof_sim
 %    main_aifof_sim("channelType","PDSCH","mode","full","enablePlots",false)
 %    main_aifof_sim("mode","full","paIBO_dB",6)
-%    [kpi, rxResult, signals, prm] = main_aifof_sim("mode","ideal")
+%    [metrics, rxResult, signals, prm] = main_aifof_sim("mode","ideal")
 %
 %  Name-value options:
 %    "channelType"          : "PDSCH" | "PDCCH"
@@ -23,6 +23,7 @@ function [kpi, rxResult, signals, prm] = main_aifof_sim(varargin)
 %    "enableTxFilter"       : enable TX frontend filter
 %    "enableWirelessAWGN"   : enable wireless AWGN
 %    "enableRxNF"           : enable RX noise figure
+%    "nFrames"              : number of frames to simulate (overrides init_params)
 %
 %  Notes:
 %    - paIBO_dB is interpreted as input back-off for the PA Rapp model.
@@ -43,7 +44,8 @@ defaults = struct( ...
     'paIBO_dB', [], ...
     'enableTxFilter', [], ...
     'enableWirelessAWGN', [], ...
-    'enableRxNF', []);
+    'enableRxNF', [], ...
+    'nFrames', []);
 opts = parse_main_inputs(defaults, varargin{:});
 
 prm = init_params();
@@ -66,15 +68,15 @@ fprintf("Drive swing / Vpi : %.4f\n", prm.opticalTx.driveSwingVpifrac);
 chCfg = build_channel_cfg(prm, prm.run.channelType);
 
 if ~prm.sweep.enableDriveSwingSweep
-    [kpi, rxResult, signals] = run_single(prm, chCfg);
-    fprintf("\n--- KPI ---\n");
-    disp(kpi);
+    [metrics, rxResult, signals] = run_nframes(prm, chCfg);
+    fprintf("\n--- Metrics ---\n");
+    disp(metrics);
 
     if prm.sim.enablePlots
         plot_results(signals, rxResult, prm);
     end
 else
-    kpi = struct();
+    metrics = struct();
     rxResult = struct();
     signals = struct();
     run_sweep(prm, chCfg);
@@ -85,7 +87,7 @@ end
 % =========================================================================
 %  LOCAL: single simulation run
 % =========================================================================
-function [kpi, rxResult, signals] = run_single(prm, chCfg)
+function [metrics, rxResult, signals] = run_single(prm, chCfg)
 sig_nr_tx            = generate_nr_channel_waveform(prm, chCfg);
 sig_mzm_drive_if     = generate_mzm_drive_if(sig_nr_tx, prm);
 sig_opt_tx           = apply_optical_im_tx(sig_mzm_drive_if, prm);
@@ -98,7 +100,7 @@ sig_air_rx           = propagate_radiated_channel(sig_rf_env_tx_shaped, prm);
 sig_rf_env_rx_eq     = apply_rx_frontend_equivalent(sig_air_rx, prm);
 sig_nr_bb_rx         = convert_rf_envelope_to_bb(sig_rf_env_rx_eq, prm);
 rxResult             = run_nr_channel_receiver(sig_nr_bb_rx, prm, sig_nr_tx, chCfg);
-kpi                  = summarize_kpi(rxResult, prm, sig_rf_env_tx_shaped);
+metrics                  = summarize_metrics(rxResult, prm, sig_rf_env_tx_shaped);
 
 [sig_nr_bb_opticalTap, rxResultOpticalTap] = build_optical_tap_view(sig_if_rx_from_opt, prm, sig_nr_tx, chCfg);
 
@@ -134,31 +136,121 @@ end
 
 
 % =========================================================================
+%  LOCAL: multi-frame averaging  (prm.sim.nFrames iterations)
+%
+%  Advances slot number each frame. For PDCCH, refreshes DCI bits per frame
+%  so each block is statistically independent. Returns the last frame's
+%  signals for plotting; BLER/BER/EVM are accumulated across all frames.
+% =========================================================================
+function [metrics, rxResult, signals] = run_nframes(prm, chCfg)
+nF = prm.sim.nFrames;
+
+% NR slots per frame: 10 * 2^mu  (mu = log2(SCS / 15 kHz))
+mu             = round(log2(max(1, round(prm.waveform.scs_Hz / 15e3))));
+nSlotsPerFrame = 10 * 2^mu;
+
+nBlockErrors   = 0;
+totalBitErrors = 0;
+totalBits      = 0;
+evmSum         = 0;
+aclrSum        = 0;
+blockErrorVec  = zeros(1, nF);   % per-frame block error flag
+bitErrorVec    = zeros(1, nF);   % per-frame bit error count
+evmVec         = zeros(1, nF);   % per-frame EVM [%]
+aclrVec        = zeros(1, nF);   % per-frame ACLR [dBc]
+rxResult = struct();
+signals  = struct();
+
+if prm.sim.enableVerboseLog
+    fprintf("\nRunning %d frame(s) (slots/frame=%d)...\n", nF, nSlotsPerFrame);
+end
+
+for k = 1:nF
+    chCfgK             = chCfg;
+    chCfgK.slotNumber  = mod(k - 1, nSlotsPerFrame);
+    chCfgK.frameNumber = floor((k - 1) / nSlotsPerFrame);
+
+    % PDCCH: generate independent random DCI bits for each frame
+    if isfield(chCfgK, 'pdcch')
+        chCfgK.pdcch.dciBits = randi([0 1], length(chCfg.pdcch.dciBits), 1);
+    end
+
+    [~, rxResultK, signalsK] = run_single(prm, chCfgK);
+
+    blkE = double(rxResultK.blockError);
+    bitE = double(rxResultK.bitErrors);
+    evm  = rxResultK.evmRmsPct;
+    if prm.metrics.enableACLR
+        aclr = evaluate_aclr(signalsK.rf_env_shaped, prm);
+    else
+        aclr = NaN;
+    end
+
+    nBlockErrors   = nBlockErrors   + blkE;
+    totalBitErrors = totalBitErrors + bitE;
+    totalBits      = totalBits      + length(rxResultK.txBits);
+    evmSum         = evmSum         + evm;
+    aclrSum        = aclrSum        + aclr;
+
+    blockErrorVec(k) = blkE;
+    bitErrorVec(k)   = bitE;
+    evmVec(k)        = evm;
+    aclrVec(k)       = aclr;
+
+    if prm.sim.enableVerboseLog
+        fprintf("  [Frame %2d/%2d] slot=%2d  blkErr=%d  bitErr=%4d  EVM=%.2f%%\n", ...
+            k, nF, chCfgK.slotNumber, blkE, bitE, evm);
+    end
+
+    rxResult = rxResultK;   % keep last frame for plotting
+    signals  = signalsK;
+end
+
+accumStats = struct( ...
+    'nFrames',        nF, ...
+    'nBlockErrors',   nBlockErrors, ...
+    'totalBitErrors', totalBitErrors, ...
+    'totalBits',      totalBits, ...
+    'evmMean',        evmSum / nF, ...
+    'aclrMean',       aclrSum / nF, ...
+    'blockErrorVec',  blockErrorVec, ...
+    'bitErrorVec',    bitErrorVec, ...
+    'evmVec',         evmVec, ...
+    'aclrVec',        aclrVec);
+
+metrics = summarize_metrics(rxResult, prm, signals.rf_env_shaped, accumStats);
+end
+
+
+% =========================================================================
 %  LOCAL: drive swing sweep
 % =========================================================================
 function run_sweep(prm, chCfg)
 vec  = prm.sweep.driveSwingVpifracVec;
 EVM  = zeros(size(vec));
 BLER = zeros(size(vec));
+BER  = zeros(size(vec));
 ACLR = zeros(size(vec));
 
-fprintf("\nRunning drive swing sweep (%d points)...\n", length(vec));
+fprintf("\nRunning drive swing sweep (%d points, %d frame(s) each)...\n", ...
+    length(vec), prm.sim.nFrames);
 for k = 1:length(vec)
     prm.opticalTx.driveSwingMode    = "vpi_fraction";
     prm.opticalTx.driveSwingVpifrac = vec(k);
 
-    [kpi, ~, ~] = run_single(prm, chCfg);
+    [metrics, ~, ~] = run_nframes(prm, chCfg);
 
-    EVM(k)  = kpi.EVM_rms_pct;
-    BLER(k) = kpi.BLER;
-    ACLR(k) = kpi.ACLR_dB;
+    EVM(k)  = metrics.EVM_rms_pct;
+    BLER(k) = metrics.BLER;
+    BER(k)  = metrics.BER;
+    ACLR(k) = metrics.ACLR_dB;
 
-    fprintf("  [%d/%d] swing/Vpi=%.2f  EVM=%.2f%%  BLER=%.0f  ACLR=%.1f dB\n", ...
-        k, length(vec), vec(k), EVM(k), BLER(k), ACLR(k));
+    fprintf("  [%d/%d] swing/Vpi=%.2f  EVM=%.2f%%  BLER=%.4f  BER=%.2e  ACLR=%.1f dB\n", ...
+        k, length(vec), vec(k), EVM(k), BLER(k), BER(k), ACLR(k));
 end
 
 figure('Name','Sweep Results');
-tiledlayout(3,1);
+tiledlayout(4,1);
 
 nexttile;
 plot(vec, EVM, '-o', 'LineWidth', 1.5); grid on;
@@ -168,8 +260,15 @@ title(sprintf('%s: EVM vs MZM Drive Swing', prm.run.channelType));
 
 nexttile;
 semilogy(vec, max(BLER, 1e-4), '-o', 'LineWidth', 1.5); grid on;
+yline(prm.metrics.targetBLER, 'r--', 'Target');
 xlabel('Drive swing / V_pi'); ylabel('BLER');
-title(sprintf('%s: BLER vs MZM Drive Swing', prm.run.channelType));
+title(sprintf('%s: BLER vs MZM Drive Swing  (N=%d frames)', ...
+    prm.run.channelType, prm.sim.nFrames));
+
+nexttile;
+semilogy(vec, max(BER, 1e-7), '-o', 'LineWidth', 1.5); grid on;
+xlabel('Drive swing / V_pi'); ylabel('BER');
+title(sprintf('%s: BER vs MZM Drive Swing', prm.run.channelType));
 
 nexttile;
 plot(vec, ACLR, '-o', 'LineWidth', 1.5); grid on;
@@ -329,6 +428,9 @@ end
 if ~isempty(opts.enableRxNF)
     prm.rxFrontend.enableNF = logical(opts.enableRxNF);
 end
+if ~isempty(opts.nFrames)
+    prm.sim.nFrames = round(opts.nFrames);
+end
 
 prm.derived.fiberLoss_dB    = prm.fiber.loss_dB_per_km * (prm.fiber.length_m / 1e3);
 prm.derived.optTotalLoss_dB = prm.derived.fiberLoss_dB + prm.fiber.connectorLoss_dB;
@@ -363,6 +465,7 @@ addParameter(parser, 'paIBO_dB', defaults.paIBO_dB);
 addParameter(parser, 'enableTxFilter', defaults.enableTxFilter);
 addParameter(parser, 'enableWirelessAWGN', defaults.enableWirelessAWGN);
 addParameter(parser, 'enableRxNF', defaults.enableRxNF);
+addParameter(parser, 'nFrames', defaults.nFrames);
 parse(parser, varargin{:});
 opts = merge_struct(defaults, parser.Results);
 end

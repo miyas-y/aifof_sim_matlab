@@ -39,15 +39,38 @@ switch upper(string(prm.nrRx.equalizer))
         eqSym = rxData ./ (hData + 1e-12);
 end
 
-rxBits = qam_demodulate(eqSym, sig_nr_tx.modulation);
+%% -- Decode: LDPC soft-decision or legacy hard-decision ------------------
+useLDPC = isfield(sig_nr_tx, 'enableLDPC') && sig_nr_tx.enableLDPC;
 
-txBits = sig_nr_tx.dataBits(:);
-n      = min(length(rxBits), length(txBits));
-rxBits = rxBits(1:n);
-txBits = txBits(1:n);
+if useLDPC
+    % Soft-decision LDPC decode
+    %   1. nrSymbolDemodulate: eqSym -> per-bit LLR  (inside decode_pdsch_ldpc)
+    %   2. nrPDSCHDecode:      LLR   -> LDPC iterative decode + CRC check
+    tcr     = prm.coding.targetCodeRate;
+    maxIter = prm.nrRx.maxLDPCIterations;
+    ldpcAlg = prm.coding.ldpcAlgorithm;
+    tbs     = sig_nr_tx.tbs;
 
-bitErrors  = sum(rxBits ~= txBits);
-blockError = double(bitErrors > 0);
+    [rxBits, blkCRC, ~] = decode_pdsch_ldpc( ...
+        sig_nr_tx.carrier, sig_nr_tx.channelCfg, ...
+        tcr, eqSym, noiseVar, tbs, maxIter, ldpcAlg);
+
+    txBits     = sig_nr_tx.dataBits(:);           % TB (info) bits
+    n          = min(length(rxBits), length(txBits));
+    rxBits     = rxBits(1:n);
+    txBits     = txBits(1:n);
+    bitErrors  = sum(rxBits ~= txBits);
+    blockError = blkCRC;                          % 0 = CRC pass, 1 = CRC fail
+else
+    % Legacy uncoded hard-decision demodulation
+    rxBits = qam_demodulate(eqSym, sig_nr_tx.modulation);
+    txBits = sig_nr_tx.dataBits(:);
+    n      = min(length(rxBits), length(txBits));
+    rxBits = rxBits(1:n);
+    txBits = txBits(1:n);
+    bitErrors  = sum(rxBits ~= txBits);
+    blockError = double(bitErrors > 0);
+end
 
 ref = sig_nr_tx.dataSymbols(:);
 rxv = eqSym(:);
