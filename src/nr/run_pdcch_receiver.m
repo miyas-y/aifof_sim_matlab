@@ -41,11 +41,16 @@ rxGrid = tmp;
 [hEst, nEst] = nrChannelEstimate(sig_nr_tx.carrier, rxGrid, ...
     sig_nr_tx.dmrsIndices, sig_nr_tx.dmrsSymbols);
 
-%% ── 4. Equalization (MMSE) ───────────────────────────────────────────────
+%% ── 4. Equalization ──────────────────────────────────────────────────────
 rxData   = rxGrid(sig_nr_tx.dataIndices);
 hData    = hEst(sig_nr_tx.dataIndices);
 noiseVar = max(nEst, 1e-10);
-eqSym    = rxData .* conj(hData) ./ (abs(hData).^2 + noiseVar);
+switch upper(string(prm.nrRx.equalizer))
+    case "MMSE"
+        eqSym = rxData .* conj(hData) ./ (abs(hData).^2 + noiseVar);
+    otherwise
+        eqSym = rxData ./ (hData + 1e-12);
+end
 
 %% ── 5. Decode: Polar soft-decision or legacy hard-decision ───────────────
 usePolar = isfield(sig_nr_tx, 'enablePolar') && sig_nr_tx.enablePolar;
@@ -99,4 +104,13 @@ rxResult.bitErrors        = bitErrors;
 rxResult.blockError       = blkCRC;           % Polar: CRC result; uncoded: bit-error based
 rxResult.evmRmsPct        = evmRmsPct;
 rxResult.decodeSuccess    = (blkCRC == 0);
+rxResult.debug = struct( ...
+    'timingOffset',    offset, ...
+    'noiseEst',        noiseVar, ...
+    'rxGridSize',      size(rxGrid), ...
+    'dataRmsPreEq',    rms(abs(rxData)), ...
+    'dataRmsPostEq',   rms(abs(eqSym)), ...
+    'hEstMagMin',      min(abs(hData)), ...
+    'hEstMagMedian',   median(abs(hData)), ...
+    'hEstMagMax',      max(abs(hData)));
 end

@@ -34,6 +34,10 @@
 %     .frameBitErrors  [1 x nFrames] per-frame bit error count
 %     .frameEVM        [1 x nFrames] per-frame EVM [%]
 %     .frameACLR       [1 x nFrames] per-frame ACLR [dBc]
+%     -- throughput (PDSCH only) --
+%     .TBS                    transport block size [bits]
+%     .peakThroughput_Mbps    TBS / T_slot  [Mbit/s]  (BLER=0 ideal)
+%     .effThroughput_Mbps     peak × (1-BLER)  [Mbit/s]
 %
 %  Usage:
 %    metrics = summarize_metrics(rxResult, prm, sig_rf_env_tx_shaped)
@@ -84,6 +88,17 @@ if ~isempty(accumStats)
     metrics.frameBitErrors  = accumStats.bitErrorVec;     % [1 x nFrames]
     metrics.frameEVM        = accumStats.evmVec;          % [1 x nFrames]
     metrics.frameACLR       = accumStats.aclrVec;         % [1 x nFrames]
+end
+
+%% -- Throughput (PDSCH only) ---------------------------------------------
+% peakThroughput_Mbps : TBS / T_slot  (assumes one TB per slot, no HARQ)
+% effThroughput_Mbps  : peak × (1 - BLER)  (simple HARQ-less model)
+if isfield(rxResult, 'channelType') && rxResult.channelType == "PDSCH"
+    tbs                        = length(rxResult.txBits);
+    T_slot                     = prm.derived.slotDuration_s;
+    metrics.TBS                = tbs;
+    metrics.peakThroughput_Mbps = tbs / T_slot / 1e6;
+    metrics.effThroughput_Mbps  = metrics.peakThroughput_Mbps * (1 - metrics.BLER);
 end
 
 %% -- Decode success (last frame) -----------------------------------------
